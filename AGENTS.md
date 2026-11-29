@@ -50,7 +50,7 @@ There is a small `unittest` set under `tests/`; name test files `*_test.py` beca
 - Python: `snake_case` functions and variables, `PascalCase` classes, 4-space indent. Keep docstrings and comments in English and focused on intent, units and constraints.
 - Batch database and API access; avoid per-user calls inside loops (for example use `DatabaseManager.get_permanent_failures_batch`).
 - Permanent user states (`suspended`, `not_found`, `deactivated`) must not be retried; `unavailable` and retryable HTTP codes are (`retry.py`).
-- `DatabaseManager` opens a connection per call. Most methods close it with `conn.close()`; a few (`is_permanent_failure`, `get_permanent_failure_info`, `get_permanent_failures_batch`) use only `with sqlite3.connect(...)`, which commits or rolls back but does not close. Close connections explicitly, in `try`/`finally` or with `contextlib.closing`, when adding or changing methods.
+- `DatabaseManager` methods open a connection per call through `DatabaseManager._connection()`, which commits on success, rolls back on error and always closes the connection. Use it in added or changed methods instead of calling `sqlite3.connect` directly.
 - Monitoring scripts under `.claude/`: keep one version of each script and add options instead of "fast" or "optimized" copies.
 - Commits follow [Conventional Commits](https://www.conventionalcommits.org/) and branches follow [Conventional Branch](https://conventional-branch.github.io) short form (`feat/...`, `fix/...`).
 - Prefer adding commits to an open PR that touches the same area over opening a new one.
