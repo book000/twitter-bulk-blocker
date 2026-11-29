@@ -482,11 +482,13 @@ class BulkBlockManager:
             if not user_info:
                 print("  ✗ エラー: ユーザー情報取得失敗（詳細は上記ログを参照）")
                 stats["errors"] += 1
-                fallback_screen_name = (
-                    str(user_identifier) if user_format == "screen_name" else None
-                )
                 self.database.record_block_result(
-                    fallback_screen_name, None, None, False, 404, "ユーザー情報取得失敗"
+                    lookup_key if user_format == "screen_name" else None,
+                    lookup_key if user_format == "user_id" else None,
+                    None,
+                    False,
+                    404,
+                    "ユーザー情報取得失敗",
                 )
                 return
 
@@ -517,7 +519,7 @@ class BulkBlockManager:
             stats["errors"] += 1
             self.database.record_block_result(
                 lookup_key if user_format == "screen_name" else None,
-                None,
+                lookup_key if user_format == "user_id" else None,
                 None,
                 False,
                 0,
@@ -540,6 +542,11 @@ class BulkBlockManager:
         screen_name = candidate["screen_name"]
         user_id = candidate["user_id"]
         retry_count = candidate["retry_count"] + 1
+        # A lookup that failed in user_id mode is stored with the ID as its screen name placeholder.
+        by_id = user_id is not None and screen_name == str(user_id)
+        lookup_key, lookup_format = (
+            (user_id, "user_id") if by_id else (screen_name, "screen_name")
+        )
 
         print(
             f"[{current_index}/{total_count}] @{screen_name} をリトライ中... (試行回数: {retry_count})"
@@ -547,14 +554,17 @@ class BulkBlockManager:
 
         try:
             # Skip known permanent failures
-            if self.database.is_permanent_failure(screen_name, "screen_name"):
-                failure_info = self.database.get_permanent_failure_info(screen_name, "screen_name")
+            if self.database.is_permanent_failure(lookup_key, lookup_format):
+                failure_info = self.database.get_permanent_failure_info(lookup_key, lookup_format)
                 user_status = failure_info.get("user_status", "unknown") if failure_info else "unknown"
                 print(f"  ⚠ スキップ: 既知の永続的失敗 ({user_status}) - ユーザー: @{screen_name} - リトライ不要")
                 stats["skipped"] += 1
                 return
 
-            user_info = self.api.get_user_info(screen_name)
+            if by_id:
+                user_info = self.api.get_user_info_by_id(user_id)
+            else:
+                user_info = self.api.get_user_info(screen_name)
 
             if not user_info:
                 print("  ✗ ユーザー情報取得失敗（詳細は上記ログを参照）")

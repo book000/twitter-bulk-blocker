@@ -1,6 +1,7 @@
 """SQLite persistence for block history and processing sessions."""
 
 import sqlite3
+from contextlib import closing, contextmanager
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -9,11 +10,18 @@ from .retry import RetryManager
 
 
 class DatabaseManager:
-    """Manages the SQLite database; each method opens and closes its own connection."""
+    """Manages the SQLite database; every method works on a short-lived connection from `_connection()`."""
 
     def __init__(self, db_file: str):
         self.db_file = db_file
         self.init_database()
+
+    @contextmanager
+    def _connection(self):
+        """Yield a connection that commits on success, rolls back on error, and is always closed."""
+        with closing(sqlite3.connect(self.db_file)) as conn:
+            with conn:
+                yield conn
 
     def init_database(self) -> None:
         """Create the DB directory and tables if missing."""
@@ -21,51 +29,47 @@ class DatabaseManager:
             db_path = Path(self.db_file)
             db_path.parent.mkdir(parents=True, exist_ok=True)
 
-            conn = sqlite3.connect(self.db_file)
-            cursor = conn.cursor()
+            with self._connection() as conn:
+                cursor = conn.cursor()
 
-            # One row per user_id; failed rows keep retry bookkeeping.
-            cursor.execute(
+                # One row per user_id; failed rows keep retry bookkeeping.
+                cursor.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS block_history (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        screen_name TEXT NOT NULL,
+                        user_id TEXT,
+                        display_name TEXT,
+                        blocked_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                        status TEXT DEFAULT 'blocked',
+                        response_code INTEGER,
+                        error_message TEXT,
+                        retry_count INTEGER DEFAULT 0,
+                        last_retry_at TIMESTAMP,
+                        user_status TEXT,
+                        UNIQUE(user_id)
+                    )
                 """
-                CREATE TABLE IF NOT EXISTS block_history (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    screen_name TEXT NOT NULL,
-                    user_id TEXT,
-                    display_name TEXT,
-                    blocked_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                    status TEXT DEFAULT 'blocked',
-                    response_code INTEGER,
-                    error_message TEXT,
-                    retry_count INTEGER DEFAULT 0,
-                    last_retry_at TIMESTAMP,
-                    user_status TEXT,
-                    UNIQUE(user_id)
                 )
-            """
-            )
 
-            # One row per processing session.
-            cursor.execute(
+                # One row per processing session.
+                cursor.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS process_log (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        session_start TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                        total_targets INTEGER,
+                        processed INTEGER DEFAULT 0,
+                        blocked INTEGER DEFAULT 0,
+                        skipped INTEGER DEFAULT 0,
+                        errors INTEGER DEFAULT 0,
+                        completed BOOLEAN DEFAULT FALSE
+                    )
                 """
-                CREATE TABLE IF NOT EXISTS process_log (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    session_start TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                    total_targets INTEGER,
-                    processed INTEGER DEFAULT 0,
-                    blocked INTEGER DEFAULT 0,
-                    skipped INTEGER DEFAULT 0,
-                    errors INTEGER DEFAULT 0,
-                    completed BOOLEAN DEFAULT FALSE
                 )
-            """
-            )
 
-            conn.commit()
-            conn.close()
             print(f"データベース初期化完了: {self.db_file}")
         except Exception as e:
-            if 'conn' in locals():
-                conn.close()
             print(f"データベース初期化エラー: {e}")
             raise
 
@@ -78,60 +82,57 @@ class DatabaseManager:
             identifier: user_id or screen_name, depending on user_format.
             user_format: "user_id" or "screen_name" (anything else is treated as screen_name).
         """
-        conn = sqlite3.connect(self.db_file)
-        cursor = conn.cursor()
+        with self._connection() as conn:
+            cursor = conn.cursor()
 
-        if user_format == "user_id":
-            cursor.execute(
-                """
-                SELECT screen_name, user_id, blocked_at, status 
-                FROM block_history 
-                WHERE user_id = ? AND status = 'blocked'
-            """,
-                (str(identifier),),
-            )
-        else:
-            cursor.execute(
-                """
-                SELECT screen_name, user_id, blocked_at, status 
-                FROM block_history 
-                WHERE screen_name = ? AND status = 'blocked'
-            """,
-                (str(identifier),),
-            )
+            if user_format == "user_id":
+                cursor.execute(
+                    """
+                    SELECT screen_name, user_id, blocked_at, status
+                    FROM block_history
+                    WHERE user_id = ? AND status = 'blocked'
+                """,
+                    (str(identifier),),
+                )
+            else:
+                cursor.execute(
+                    """
+                    SELECT screen_name, user_id, blocked_at, status
+                    FROM block_history
+                    WHERE screen_name = ? AND status = 'blocked'
+                """,
+                    (str(identifier),),
+                )
 
-        result = cursor.fetchone()
-        conn.close()
+            result = cursor.fetchone()
 
         return result is not None
 
     def get_blocked_users_count(self) -> int:
         """Return the number of rows with status 'blocked'."""
-        conn = sqlite3.connect(self.db_file)
-        cursor = conn.cursor()
+        with self._connection() as conn:
+            cursor = conn.cursor()
 
-        cursor.execute("SELECT COUNT(*) FROM block_history WHERE status = 'blocked'")
-        count = cursor.fetchone()[0]
+            cursor.execute("SELECT COUNT(*) FROM block_history WHERE status = 'blocked'")
+            count = cursor.fetchone()[0]
 
-        conn.close()
         return count
 
     def get_blocked_users_set(self, user_format: str) -> set:
         """Return the set of blocked user_ids (user_format == "user_id") or screen_names."""
-        conn = sqlite3.connect(self.db_file)
-        cursor = conn.cursor()
+        with self._connection() as conn:
+            cursor = conn.cursor()
 
-        if user_format == "user_id":
-            cursor.execute(
-                "SELECT user_id FROM block_history WHERE status = 'blocked' AND user_id IS NOT NULL"
-            )
-        else:
-            cursor.execute(
-                "SELECT screen_name FROM block_history WHERE status = 'blocked' AND screen_name IS NOT NULL"
-            )
+            if user_format == "user_id":
+                cursor.execute(
+                    "SELECT user_id FROM block_history WHERE status = 'blocked' AND user_id IS NOT NULL"
+                )
+            else:
+                cursor.execute(
+                    "SELECT screen_name FROM block_history WHERE status = 'blocked' AND screen_name IS NOT NULL"
+                )
 
-        blocked_users = {row[0] for row in cursor.fetchall()}
-        conn.close()
+            blocked_users = {row[0] for row in cursor.fetchall()}
 
         return blocked_users
 
@@ -149,54 +150,62 @@ class DatabaseManager:
         """Upsert a block result (INSERT OR REPLACE, keyed by UNIQUE user_id).
 
         Args:
+            screen_name: Falls back to str(user_id) when empty and a user_id is given, because the column is NOT NULL.
             success: True stores status 'blocked', False stores 'failed'.
             status_code: HTTP status code of the block request.
             retry_count: Retries so far; last_retry_at is set to the current time.
+
+        Raises:
+            ValueError: If screen_name is None and user_id is None.
         """
-        conn = sqlite3.connect(self.db_file)
-        cursor = conn.cursor()
+        stored_screen_name = screen_name or (
+            str(user_id) if user_id is not None else screen_name
+        )
+        if stored_screen_name is None:
+            raise ValueError(
+                "Cannot record a block result without screen_name or user_id "
+                f"(screen_name={screen_name!r}, user_id={user_id!r})"
+            )
 
         status = "blocked" if success else "failed"
         current_time = datetime.now().isoformat()
 
-        cursor.execute(
-            """
-            INSERT OR REPLACE INTO block_history 
-            (screen_name, user_id, display_name, status, response_code, error_message, user_status, retry_count, last_retry_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-        """,
-            (
-                screen_name,
-                user_id,
-                display_name,
-                status,
-                status_code,
-                error_message,
-                user_status,
-                retry_count,
-                current_time,
-            ),
-        )
+        with self._connection() as conn:
+            cursor = conn.cursor()
 
-        conn.commit()
-        conn.close()
+            cursor.execute(
+                """
+                INSERT OR REPLACE INTO block_history
+                (screen_name, user_id, display_name, status, response_code, error_message, user_status, retry_count, last_retry_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+                (
+                    stored_screen_name,
+                    user_id,
+                    display_name,
+                    status,
+                    status_code,
+                    error_message,
+                    user_status,
+                    retry_count,
+                    current_time,
+                ),
+            )
 
     def start_session(self, total_targets: int) -> int:
         """Insert a process_log row and return its id."""
-        conn = sqlite3.connect(self.db_file)
-        cursor = conn.cursor()
+        with self._connection() as conn:
+            cursor = conn.cursor()
 
-        cursor.execute(
-            """
-            INSERT INTO process_log (total_targets)
-            VALUES (?)
-        """,
-            (total_targets,),
-        )
+            cursor.execute(
+                """
+                INSERT INTO process_log (total_targets)
+                VALUES (?)
+            """,
+                (total_targets,),
+            )
 
-        session_id = cursor.lastrowid
-        conn.commit()
-        conn.close()
+            session_id = cursor.lastrowid
 
         return session_id
 
@@ -204,36 +213,30 @@ class DatabaseManager:
         self, session_id: int, processed: int, blocked: int, skipped: int, errors: int
     ) -> None:
         """Overwrite the progress counters of a session."""
-        conn = sqlite3.connect(self.db_file)
-        cursor = conn.cursor()
+        with self._connection() as conn:
+            cursor = conn.cursor()
 
-        cursor.execute(
-            """
-            UPDATE process_log 
-            SET processed = ?, blocked = ?, skipped = ?, errors = ?
-            WHERE id = ?
-        """,
-            (processed, blocked, skipped, errors, session_id),
-        )
-
-        conn.commit()
-        conn.close()
+            cursor.execute(
+                """
+                UPDATE process_log
+                SET processed = ?, blocked = ?, skipped = ?, errors = ?
+                WHERE id = ?
+            """,
+                (processed, blocked, skipped, errors, session_id),
+            )
 
     def complete_session(self, session_id: int) -> None:
-        conn = sqlite3.connect(self.db_file)
-        cursor = conn.cursor()
+        with self._connection() as conn:
+            cursor = conn.cursor()
 
-        cursor.execute(
-            """
-            UPDATE process_log 
-            SET completed = TRUE
-            WHERE id = ?
-        """,
-            (session_id,),
-        )
-
-        conn.commit()
-        conn.close()
+            cursor.execute(
+                """
+                UPDATE process_log
+                SET completed = TRUE
+                WHERE id = ?
+            """,
+                (session_id,),
+            )
 
     @staticmethod
     def _retryable_failure_clause() -> Tuple[str, List[Any]]:
@@ -257,62 +260,61 @@ class DatabaseManager:
         Returns:
             Dicts with screen_name, user_id, display_name, retry_count, user_status, last_error.
         """
-        conn = sqlite3.connect(self.db_file)
-        cursor = conn.cursor()
+        with self._connection() as conn:
+            cursor = conn.cursor()
 
-        retryable_sql, retryable_params = self._retryable_failure_clause()
-        cursor.execute(
-            f"""
-            SELECT screen_name, user_id, display_name, status, response_code,
-                   error_message, user_status, retry_count, last_retry_at
-            FROM block_history
-            WHERE status = 'failed'
-            AND retry_count < 10
-            AND (
-                user_status IN ('unavailable') OR
-                {retryable_sql} OR
-                response_code IS NULL OR
-                error_message LIKE '%ユーザー情報取得失敗%'
-            )
-            ORDER BY last_retry_at ASC
-        """,
-            retryable_params,
-        )
-
-        candidates = []
-        current_time = datetime.now()
-
-        for row in cursor.fetchall():
-            (
-                screen_name,
-                user_id,
-                display_name,
-                status,
-                response_code,
-                error_message,
-                user_status,
-                retry_count,
-                last_retry_str,
-            ) = row
-
-            if last_retry_str:
-                last_retry = datetime.fromisoformat(last_retry_str)
-                required_delay = self._get_retry_delay(retry_count)
-                if (current_time - last_retry).total_seconds() < required_delay:
-                    continue
-
-            candidates.append(
-                {
-                    "screen_name": screen_name,
-                    "user_id": user_id,
-                    "display_name": display_name,
-                    "retry_count": retry_count,
-                    "user_status": user_status,
-                    "last_error": error_message,
-                }
+            retryable_sql, retryable_params = self._retryable_failure_clause()
+            cursor.execute(
+                f"""
+                SELECT screen_name, user_id, display_name, status, response_code,
+                       error_message, user_status, retry_count, last_retry_at
+                FROM block_history
+                WHERE status = 'failed'
+                AND retry_count < 10
+                AND (
+                    user_status IN ('unavailable') OR
+                    {retryable_sql} OR
+                    response_code IS NULL OR
+                    error_message LIKE '%ユーザー情報取得失敗%'
+                )
+                ORDER BY last_retry_at ASC
+            """,
+                retryable_params,
             )
 
-        conn.close()
+            candidates = []
+            current_time = datetime.now()
+
+            for row in cursor.fetchall():
+                (
+                    screen_name,
+                    user_id,
+                    display_name,
+                    status,
+                    response_code,
+                    error_message,
+                    user_status,
+                    retry_count,
+                    last_retry_str,
+                ) = row
+
+                if last_retry_str:
+                    last_retry = datetime.fromisoformat(last_retry_str)
+                    required_delay = self._get_retry_delay(retry_count)
+                    if (current_time - last_retry).total_seconds() < required_delay:
+                        continue
+
+                candidates.append(
+                    {
+                        "screen_name": screen_name,
+                        "user_id": user_id,
+                        "display_name": display_name,
+                        "retry_count": retry_count,
+                        "user_status": user_status,
+                        "last_error": error_message,
+                    }
+                )
+
         return candidates
 
     def get_detailed_stats(self) -> Dict[str, int]:
@@ -322,9 +324,6 @@ class DatabaseManager:
         follow_relationship (any status), suspended, unavailable (also counts
         not_found and deactivated). All 0 if the tables are not populated yet.
         """
-        conn = sqlite3.connect(self.db_file)
-        cursor = conn.cursor()
-
         stats = {
             "failed": 0,
             "failed_max_retries": 0,
@@ -334,48 +333,50 @@ class DatabaseManager:
             "unavailable": 0,
         }
 
-        try:
-            cursor.execute("SELECT COUNT(*) FROM block_history WHERE status = 'failed'")
-            stats["failed"] = cursor.fetchone()[0]
+        with self._connection() as conn:
+            cursor = conn.cursor()
 
-            cursor.execute("SELECT COUNT(*) FROM block_history WHERE status = 'failed' AND retry_count >= 10")
-            stats["failed_max_retries"] = cursor.fetchone()[0]
+            try:
+                cursor.execute("SELECT COUNT(*) FROM block_history WHERE status = 'failed'")
+                stats["failed"] = cursor.fetchone()[0]
 
-            # Like get_retry_candidates, minus the NULL response_code and "ユーザー情報取得失敗" conditions.
-            retryable_sql, retryable_params = self._retryable_failure_clause()
-            cursor.execute(
-                f"""
-                SELECT COUNT(*) FROM block_history
-                WHERE status = 'failed'
-                AND retry_count < 10
-                AND (
-                    user_status IN ('unavailable') OR
-                    {retryable_sql}
+                cursor.execute("SELECT COUNT(*) FROM block_history WHERE status = 'failed' AND retry_count >= 10")
+                stats["failed_max_retries"] = cursor.fetchone()[0]
+
+                # Like get_retry_candidates, minus the NULL response_code and "ユーザー情報取得失敗" conditions.
+                retryable_sql, retryable_params = self._retryable_failure_clause()
+                cursor.execute(
+                    f"""
+                    SELECT COUNT(*) FROM block_history
+                    WHERE status = 'failed'
+                    AND retry_count < 10
+                    AND (
+                        user_status IN ('unavailable') OR
+                        {retryable_sql}
+                    )
+                    """,
+                    retryable_params,
                 )
-                """,
-                retryable_params,
-            )
-            stats["failed_retryable"] = cursor.fetchone()[0]
+                stats["failed_retryable"] = cursor.fetchone()[0]
 
-            cursor.execute(
-                "SELECT COUNT(*) FROM block_history WHERE error_message LIKE '%フォロー関係%'"
-            )
-            stats["follow_relationship"] = cursor.fetchone()[0]
+                cursor.execute(
+                    "SELECT COUNT(*) FROM block_history WHERE error_message LIKE '%フォロー関係%'"
+                )
+                stats["follow_relationship"] = cursor.fetchone()[0]
 
-            cursor.execute(
-                "SELECT COUNT(*) FROM block_history WHERE user_status = 'suspended'"
-            )
-            stats["suspended"] = cursor.fetchone()[0]
+                cursor.execute(
+                    "SELECT COUNT(*) FROM block_history WHERE user_status = 'suspended'"
+                )
+                stats["suspended"] = cursor.fetchone()[0]
 
-            cursor.execute(
-                "SELECT COUNT(*) FROM block_history WHERE user_status IN ('unavailable', 'not_found', 'deactivated')"
-            )
-            stats["unavailable"] = cursor.fetchone()[0]
+                cursor.execute(
+                    "SELECT COUNT(*) FROM block_history WHERE user_status IN ('unavailable', 'not_found', 'deactivated')"
+                )
+                stats["unavailable"] = cursor.fetchone()[0]
 
-        except sqlite3.OperationalError:
-            pass
+            except sqlite3.OperationalError:
+                pass
 
-        conn.close()
         return stats
 
     def get_failure_breakdown(self) -> Dict[str, Any]:
@@ -385,106 +386,103 @@ class DatabaseManager:
             Dict with keys by_status, by_response_code and by_error_type (each a value -> count dict).
             The error type is inferred by LIKE-matching error_message (English and Japanese keywords).
         """
-        conn = sqlite3.connect(self.db_file)
-        cursor = conn.cursor()
-
         breakdown = {
             "by_status": {},
             "by_response_code": {},
             "by_error_type": {},
         }
 
-        try:
-            cursor.execute(
-                """
-                SELECT user_status, COUNT(*) 
-                FROM block_history 
-                WHERE status = 'failed' AND user_status IS NOT NULL 
-                GROUP BY user_status
-                """
-            )
-            for status, count in cursor.fetchall():
-                breakdown["by_status"][status] = count
+        with self._connection() as conn:
+            cursor = conn.cursor()
 
-            cursor.execute(
-                """
-                SELECT response_code, COUNT(*) 
-                FROM block_history 
-                WHERE status = 'failed' AND response_code IS NOT NULL 
-                GROUP BY response_code
-                """
-            )
-            for code, count in cursor.fetchall():
-                breakdown["by_response_code"][code] = count
+            try:
+                cursor.execute(
+                    """
+                    SELECT user_status, COUNT(*)
+                    FROM block_history
+                    WHERE status = 'failed' AND user_status IS NOT NULL
+                    GROUP BY user_status
+                    """
+                )
+                for status, count in cursor.fetchall():
+                    breakdown["by_status"][status] = count
 
-            # Branch order matters: the first matching keyword wins.
-            cursor.execute(
-                """
-                SELECT 
-                    CASE 
-                        WHEN error_message LIKE '%フォロー関係%' OR error_message LIKE '%follow%' THEN 'follow_relationship'
-                        WHEN error_message LIKE '%rate limit%' OR error_message LIKE '%レート制限%' OR error_message LIKE '%429%' THEN 'rate_limit'
-                        WHEN error_message LIKE '%timeout%' OR error_message LIKE '%タイムアウト%' OR error_message LIKE '%timed out%' THEN 'timeout'
-                        WHEN error_message LIKE '%server error%' OR error_message LIKE '%サーバーエラー%' OR error_message LIKE '%500%' OR error_message LIKE '%502%' OR error_message LIKE '%503%' OR error_message LIKE '%504%' THEN 'server_error'
-                        WHEN error_message LIKE '%temporarily%' OR error_message LIKE '%一時的%' OR error_message LIKE '%temporary%' THEN 'temporary'
-                        WHEN error_message LIKE '%network%' OR error_message LIKE '%ネットワーク%' OR error_message LIKE '%connection%' THEN 'network_error'
-                        WHEN error_message LIKE '%unauthorized%' OR error_message LIKE '%認証%' OR error_message LIKE '%401%' THEN 'auth_error'
-                        WHEN error_message LIKE '%forbidden%' OR error_message LIKE '%403%' THEN 'forbidden'
-                        WHEN error_message LIKE '%not found%' OR error_message LIKE '%404%' OR error_message LIKE '%見つからない%' THEN 'not_found_error'
-                        ELSE 'other'
-                    END as error_type,
-                    COUNT(*)
-                FROM block_history 
-                WHERE status = 'failed' AND error_message IS NOT NULL 
-                GROUP BY error_type
-                """
-            )
-            for error_type, count in cursor.fetchall():
-                breakdown["by_error_type"][error_type] = count
+                cursor.execute(
+                    """
+                    SELECT response_code, COUNT(*)
+                    FROM block_history
+                    WHERE status = 'failed' AND response_code IS NOT NULL
+                    GROUP BY response_code
+                    """
+                )
+                for code, count in cursor.fetchall():
+                    breakdown["by_response_code"][code] = count
 
-        except sqlite3.OperationalError:
-            pass
+                # Branch order matters: the first matching keyword wins.
+                cursor.execute(
+                    """
+                    SELECT
+                        CASE
+                            WHEN error_message LIKE '%フォロー関係%' OR error_message LIKE '%follow%' THEN 'follow_relationship'
+                            WHEN error_message LIKE '%rate limit%' OR error_message LIKE '%レート制限%' OR error_message LIKE '%429%' THEN 'rate_limit'
+                            WHEN error_message LIKE '%timeout%' OR error_message LIKE '%タイムアウト%' OR error_message LIKE '%timed out%' THEN 'timeout'
+                            WHEN error_message LIKE '%server error%' OR error_message LIKE '%サーバーエラー%' OR error_message LIKE '%500%' OR error_message LIKE '%502%' OR error_message LIKE '%503%' OR error_message LIKE '%504%' THEN 'server_error'
+                            WHEN error_message LIKE '%temporarily%' OR error_message LIKE '%一時的%' OR error_message LIKE '%temporary%' THEN 'temporary'
+                            WHEN error_message LIKE '%network%' OR error_message LIKE '%ネットワーク%' OR error_message LIKE '%connection%' THEN 'network_error'
+                            WHEN error_message LIKE '%unauthorized%' OR error_message LIKE '%認証%' OR error_message LIKE '%401%' THEN 'auth_error'
+                            WHEN error_message LIKE '%forbidden%' OR error_message LIKE '%403%' THEN 'forbidden'
+                            WHEN error_message LIKE '%not found%' OR error_message LIKE '%404%' OR error_message LIKE '%見つからない%' THEN 'not_found_error'
+                            ELSE 'other'
+                        END as error_type,
+                        COUNT(*)
+                    FROM block_history
+                    WHERE status = 'failed' AND error_message IS NOT NULL
+                    GROUP BY error_type
+                    """
+                )
+                for error_type, count in cursor.fetchall():
+                    breakdown["by_error_type"][error_type] = count
 
-        conn.close()
+            except sqlite3.OperationalError:
+                pass
+
         return breakdown
 
     def get_error_message_samples(self, limit: int = 10) -> List[str]:
         """Return up to `limit` distinct error messages of failed rows, most recently retried first (for debugging)."""
-        conn = sqlite3.connect(self.db_file)
-        cursor = conn.cursor()
+        with self._connection() as conn:
+            cursor = conn.cursor()
 
-        cursor.execute(
-            """
-            SELECT DISTINCT error_message
-            FROM block_history 
-            WHERE status = 'failed' AND error_message IS NOT NULL 
-            ORDER BY last_retry_at DESC
-            LIMIT ?
-            """,
-            (limit,)
-        )
+            cursor.execute(
+                """
+                SELECT DISTINCT error_message
+                FROM block_history
+                WHERE status = 'failed' AND error_message IS NOT NULL
+                ORDER BY last_retry_at DESC
+                LIMIT ?
+                """,
+                (limit,)
+            )
 
-        samples = [row[0] for row in cursor.fetchall()]
-        conn.close()
+            samples = [row[0] for row in cursor.fetchall()]
+
         return samples
 
     def reset_retry_counts(self) -> int:
         """Reset retry_count and last_retry_at of all failed rows; return the number of rows updated."""
-        conn = sqlite3.connect(self.db_file)
-        cursor = conn.cursor()
+        with self._connection() as conn:
+            cursor = conn.cursor()
 
-        cursor.execute(
-            """
-            UPDATE block_history 
-            SET retry_count = 0, last_retry_at = NULL
-            WHERE status = 'failed'
-            """
-        )
+            cursor.execute(
+                """
+                UPDATE block_history
+                SET retry_count = 0, last_retry_at = NULL
+                WHERE status = 'failed'
+                """
+            )
 
-        affected_rows = cursor.rowcount
-        conn.commit()
-        conn.close()
-        
+            affected_rows = cursor.rowcount
+
         return affected_rows
 
     def delete_failed_rows_without_user_id(
@@ -498,8 +496,7 @@ class DatabaseManager:
         Args:
             below_retry_count: When set, only rows with a smaller retry_count are deleted, so a freshly recorded NULL-user_id row survives.
         """
-        conn = sqlite3.connect(self.db_file)
-        try:
+        with self._connection() as conn:
             cursor = conn.cursor()
             cursor.execute(
                 """
@@ -510,9 +507,6 @@ class DatabaseManager:
                 (str(screen_name), below_retry_count, below_retry_count),
             )
             deleted_rows = cursor.rowcount
-            conn.commit()
-        finally:
-            conn.close()
 
         return deleted_rows
 
@@ -526,42 +520,40 @@ class DatabaseManager:
         Returns:
             Number of rows updated.
         """
-        conn = sqlite3.connect(self.db_file)
-        cursor = conn.cursor()
+        with self._connection() as conn:
+            cursor = conn.cursor()
 
-        if identifiers:
-            placeholders = ",".join("?" * len(identifiers))
-            str_identifiers = [str(id_) for id_ in identifiers]
-            
-            if user_format == "user_id":
-                query = f"""
-                    UPDATE block_history 
-                    SET error_message = NULL
-                    WHERE status = 'failed' AND user_id IN ({placeholders})
-                """
+            if identifiers:
+                placeholders = ",".join("?" * len(identifiers))
+                str_identifiers = [str(id_) for id_ in identifiers]
+
+                if user_format == "user_id":
+                    query = f"""
+                        UPDATE block_history
+                        SET error_message = NULL
+                        WHERE status = 'failed' AND user_id IN ({placeholders})
+                    """
+                else:
+                    query = f"""
+                        UPDATE block_history
+                        SET error_message = NULL
+                        WHERE status = 'failed' AND screen_name IN ({placeholders})
+                    """
+                cursor.execute(query, str_identifiers)
             else:
-                query = f"""
-                    UPDATE block_history 
+                cursor.execute(
+                    """
+                    UPDATE block_history
                     SET error_message = NULL
-                    WHERE status = 'failed' AND screen_name IN ({placeholders})
-                """
-            cursor.execute(query, str_identifiers)
-        else:
-            cursor.execute(
-                """
-                UPDATE block_history 
-                SET error_message = NULL
-                WHERE status = 'failed'
-                """
-            )
+                    WHERE status = 'failed'
+                    """
+                )
 
-        affected_rows = cursor.rowcount
-        conn.commit()
-        conn.close()
-        
+            affected_rows = cursor.rowcount
+
         return affected_rows
 
-    def reset_failed_users(self, identifiers: Optional[List[str]] = None, user_format: str = "screen_name", 
+    def reset_failed_users(self, identifiers: Optional[List[str]] = None, user_format: str = "screen_name",
                           reset_error_message: bool = True, reset_retry_count: bool = True,
                           reset_response_code: bool = True, reset_user_status: bool = True) -> int:
         """Reset selected fields of failed rows to their initial state.
@@ -577,9 +569,6 @@ class DatabaseManager:
         Returns:
             Number of rows updated (0 if no reset flag is set).
         """
-        conn = sqlite3.connect(self.db_file)
-        cursor = conn.cursor()
-
         reset_fields = []
         if reset_error_message:
             reset_fields.append("error_message = NULL")
@@ -590,57 +579,57 @@ class DatabaseManager:
             reset_fields.append("response_code = NULL")
         if reset_user_status:
             reset_fields.append("user_status = NULL")
-        
+
         if not reset_fields:
-            conn.close()
             return 0
-        
+
         set_clause = ", ".join(reset_fields)
 
-        if identifiers:
-            placeholders = ",".join("?" * len(identifiers))
-            str_identifiers = [str(id_) for id_ in identifiers]
-            
-            if user_format == "user_id":
-                query = f"""
-                    UPDATE block_history 
-                    SET {set_clause}
-                    WHERE status = 'failed' AND user_id IN ({placeholders})
-                """
-            else:
-                query = f"""
-                    UPDATE block_history 
-                    SET {set_clause}
-                    WHERE status = 'failed' AND screen_name IN ({placeholders})
-                """
-            cursor.execute(query, str_identifiers)
-        else:
-            cursor.execute(
-                f"""
-                UPDATE block_history 
-                SET {set_clause}
-                WHERE status = 'failed'
-                """
-            )
+        with self._connection() as conn:
+            cursor = conn.cursor()
 
-        affected_rows = cursor.rowcount
-        conn.commit()
-        conn.close()
-        
+            if identifiers:
+                placeholders = ",".join("?" * len(identifiers))
+                str_identifiers = [str(id_) for id_ in identifiers]
+
+                if user_format == "user_id":
+                    query = f"""
+                        UPDATE block_history
+                        SET {set_clause}
+                        WHERE status = 'failed' AND user_id IN ({placeholders})
+                    """
+                else:
+                    query = f"""
+                        UPDATE block_history
+                        SET {set_clause}
+                        WHERE status = 'failed' AND screen_name IN ({placeholders})
+                    """
+                cursor.execute(query, str_identifiers)
+            else:
+                cursor.execute(
+                    f"""
+                    UPDATE block_history
+                    SET {set_clause}
+                    WHERE status = 'failed'
+                    """
+                )
+
+            affected_rows = cursor.rowcount
+
         return affected_rows
 
     def is_permanent_failure(self, identifier: str, user_format: str = "screen_name") -> bool:
         """Return True if the user has a failed row that RetryManager says should not be retried."""
         from .retry import RetryManager
-        
-        with sqlite3.connect(self.db_file) as conn:
+
+        with self._connection() as conn:
             cursor = conn.cursor()
 
             if user_format == "user_id":
                 cursor.execute(
                     """
                     SELECT user_status, response_code, error_message, retry_count
-                    FROM block_history 
+                    FROM block_history
                     WHERE user_id = ? AND status = 'failed'
                 """,
                     (str(identifier),),
@@ -649,7 +638,7 @@ class DatabaseManager:
                 cursor.execute(
                     """
                     SELECT user_status, response_code, error_message, retry_count
-                    FROM block_history 
+                    FROM block_history
                     WHERE screen_name = ? AND status = 'failed'
                 """,
                     (str(identifier),),
@@ -675,15 +664,15 @@ class DatabaseManager:
 
         Note: the row is not checked against the retry policy; permanent_failure is always True.
         """
-        with sqlite3.connect(self.db_file) as conn:
+        with self._connection() as conn:
             cursor = conn.cursor()
 
             if user_format == "user_id":
                 cursor.execute(
                     """
-                    SELECT screen_name, user_id, display_name, user_status, 
+                    SELECT screen_name, user_id, display_name, user_status,
                            response_code, error_message, retry_count, blocked_at
-                    FROM block_history 
+                    FROM block_history
                     WHERE user_id = ? AND status = 'failed'
                 """,
                     (str(identifier),),
@@ -691,9 +680,9 @@ class DatabaseManager:
             else:
                 cursor.execute(
                     """
-                    SELECT screen_name, user_id, display_name, user_status, 
+                    SELECT screen_name, user_id, display_name, user_status,
                            response_code, error_message, retry_count, blocked_at
-                    FROM block_history 
+                    FROM block_history
                     WHERE screen_name = ? AND status = 'failed'
                 """,
                     (str(identifier),),
@@ -704,7 +693,7 @@ class DatabaseManager:
         if not result:
             return None
 
-        (screen_name, user_id, display_name, user_status, 
+        (screen_name, user_id, display_name, user_status,
          response_code, error_message, retry_count, blocked_at) = result
 
         return {
@@ -727,37 +716,37 @@ class DatabaseManager:
             RetryManager says should not be retried.
         """
         from .retry import RetryManager
-        
+
         if not identifiers:
             return {}
-        
+
         retry_manager = RetryManager()
         results = {}
-        
-        with sqlite3.connect(self.db_file) as conn:
+
+        with self._connection() as conn:
             cursor = conn.cursor()
-            
+
             placeholders = ",".join("?" * len(identifiers))
             str_identifiers = [str(id_) for id_ in identifiers]
-            
+
             if user_format == "user_id":
                 query = f"""
-                    SELECT user_id, screen_name, display_name, user_status, 
+                    SELECT user_id, screen_name, display_name, user_status,
                            response_code, error_message, retry_count, blocked_at
-                    FROM block_history 
+                    FROM block_history
                     WHERE user_id IN ({placeholders}) AND status = 'failed'
                 """
             else:
                 query = f"""
-                    SELECT screen_name, user_id, display_name, user_status, 
+                    SELECT screen_name, user_id, display_name, user_status,
                            response_code, error_message, retry_count, blocked_at
-                    FROM block_history 
+                    FROM block_history
                     WHERE screen_name IN ({placeholders}) AND status = 'failed'
                 """
-            
+
             cursor.execute(query, str_identifiers)
             rows = cursor.fetchall()
-        
+
         for row in rows:
             if user_format == "user_id":
                 user_id, screen_name, display_name, user_status, response_code, error_message, retry_count, blocked_at = row
@@ -772,7 +761,7 @@ class DatabaseManager:
                 error_message or "",
                 retry_count or 0
             )[0]
-            
+
             if is_permanent:
                 results[key] = {
                     "screen_name": screen_name,
@@ -785,7 +774,7 @@ class DatabaseManager:
                     "blocked_at": blocked_at,
                     "permanent_failure": True
                 }
-        
+
         return results
 
     def _get_retry_delay(self, retry_count: int, base_delay: int = 30) -> int:
