@@ -147,7 +147,9 @@ class DatabaseManager:
         user_status: Optional[str] = None,
         retry_count: int = 0,
     ) -> None:
-        """Upsert a block result (INSERT OR REPLACE, keyed by UNIQUE user_id).
+        """Upsert a block result (INSERT OR REPLACE through UNIQUE(user_id)).
+
+        SQLite never matches NULLs in UNIQUE(user_id), so when user_id is None the failed rows of the same screen_name that also have no user_id are deleted in the same transaction first.
 
         Args:
             screen_name: Falls back to str(user_id) when empty and a user_id is given, because the column is NOT NULL.
@@ -172,6 +174,15 @@ class DatabaseManager:
 
         with self._connection() as conn:
             cursor = conn.cursor()
+
+            if user_id is None:
+                cursor.execute(
+                    """
+                    DELETE FROM block_history
+                    WHERE screen_name = ? AND user_id IS NULL AND status = 'failed'
+                    """,
+                    (stored_screen_name,),
+                )
 
             cursor.execute(
                 """
@@ -485,16 +496,11 @@ class DatabaseManager:
 
         return affected_rows
 
-    def delete_failed_rows_without_user_id(
-        self, screen_name: str, below_retry_count: Optional[int] = None
-    ) -> int:
+    def delete_failed_rows_without_user_id(self, screen_name: str) -> int:
         """Delete failed rows of screen_name that have no user_id; return the number of rows deleted.
 
-        Such rows are never replaced by a later record_block_result, because UNIQUE(user_id) does not match NULL.
+        Needed once a lookup supplies the user_id, because the row recorded with it cannot replace the old row that has none.
         Rows with a user_id and rows that are not failed are never touched.
-
-        Args:
-            below_retry_count: When set, only rows with a smaller retry_count are deleted, so a freshly recorded NULL-user_id row survives.
         """
         with self._connection() as conn:
             cursor = conn.cursor()
@@ -502,9 +508,8 @@ class DatabaseManager:
                 """
                 DELETE FROM block_history
                 WHERE screen_name = ? AND user_id IS NULL AND status = 'failed'
-                AND (? IS NULL OR retry_count < ?)
                 """,
-                (str(screen_name), below_retry_count, below_retry_count),
+                (str(screen_name),),
             )
             deleted_rows = cursor.rowcount
 

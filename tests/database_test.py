@@ -65,6 +65,48 @@ class RecordBlockResultTest(DatabaseTestCase):
         )
 
 
+class NullUserIdReplacementTest(DatabaseTestCase):
+    def test_repeated_failures_without_user_id_keep_one_row(self):
+        for retry_count in range(3):
+            self.db.record_block_result(
+                "alice", None, None, False, 404, "lookup failed", None, retry_count
+            )
+
+        self.assertEqual(
+            fetch_rows(self.db_file), [("alice", None, "failed", 404, 2)]
+        )
+
+    def test_failed_row_with_a_user_id_is_kept(self):
+        self.db.record_block_result("alice", "1", None, False, 500, "server error")
+
+        self.db.record_block_result("alice", None, None, False, 404, "lookup failed")
+
+        self.assertEqual(
+            fetch_rows(self.db_file),
+            [("alice", "1", "failed", 500, 0), ("alice", None, "failed", 404, 0)],
+        )
+
+    def test_blocked_row_without_user_id_is_kept(self):
+        self.db.record_block_result("alice", None, None, True, 200)
+
+        self.db.record_block_result("alice", None, None, False, 404, "lookup failed")
+
+        self.assertEqual(
+            fetch_rows(self.db_file),
+            [("alice", None, "blocked", 200, 0), ("alice", None, "failed", 404, 0)],
+        )
+
+    def test_failed_row_of_another_screen_name_is_kept(self):
+        self.db.record_block_result("bob", None, None, False, 404, "lookup failed")
+
+        self.db.record_block_result("alice", None, None, False, 404, "lookup failed")
+
+        self.assertEqual(
+            fetch_rows(self.db_file),
+            [("bob", None, "failed", 404, 0), ("alice", None, "failed", 404, 0)],
+        )
+
+
 class ConnectionClosingTest(DatabaseTestCase):
     def tracking_connect(self):
         real_connect = sqlite3.connect

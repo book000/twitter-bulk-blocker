@@ -48,6 +48,17 @@ class ManagerTestCase(unittest.TestCase):
                 "FROM block_history ORDER BY id"
             ).fetchall()
 
+    def retry(self, screen_name, user_id, retry_count):
+        candidate = {
+            "screen_name": screen_name,
+            "user_id": user_id,
+            "display_name": None,
+            "retry_count": retry_count,
+            "user_status": None,
+            "last_error": LOOKUP_FAILED,
+        }
+        self.manager._process_retry_user(candidate, 1, 1, new_stats())
+
     def seed_placeholder(self, retry_count=0):
         self.manager.database.record_block_result(
             None, "123", None, False, 404, LOOKUP_FAILED, None, retry_count
@@ -83,17 +94,6 @@ class ProcessSingleUserTest(ManagerTestCase):
 
 
 class ProcessRetryUserTest(ManagerTestCase):
-    def retry(self, screen_name, user_id, retry_count):
-        candidate = {
-            "screen_name": screen_name,
-            "user_id": user_id,
-            "display_name": None,
-            "retry_count": retry_count,
-            "user_status": None,
-            "last_error": LOOKUP_FAILED,
-        }
-        self.manager._process_retry_user(candidate, 1, 1, new_stats())
-
     def test_placeholder_candidate_is_looked_up_by_id_and_replaced(self):
         self.seed_placeholder(retry_count=2)
         api = self.manager.api
@@ -124,6 +124,43 @@ class ProcessRetryUserTest(ManagerTestCase):
         self.retry("123", "123", 2)
 
         self.assertEqual(self.rows(), [("123", "123", "failed", 404, 3)])
+
+
+class ProcessRetryNullUserIdTest(ManagerTestCase):
+    def seed_null_id(self):
+        self.manager.database.record_block_result(
+            "alice", None, None, False, 404, LOOKUP_FAILED, None, 0
+        )
+
+    def retry_until(self, times):
+        for retry_count in range(times):
+            self.retry("alice", None, retry_count)
+
+    def test_repeated_lookup_failures_keep_one_row_and_count_each_retry(self):
+        self.seed_null_id()
+        self.manager.api.get_user_info.return_value = None
+
+        self.retry_until(3)
+
+        self.assertEqual(self.rows(), [("alice", None, "failed", 404, 3)])
+
+    def test_processing_error_replaces_the_null_row_with_the_counted_retry(self):
+        self.seed_null_id()
+        self.manager.api.get_user_info.side_effect = RuntimeError("boom")
+
+        self.retry_until(1)
+
+        self.assertEqual(self.rows(), [("alice", None, "failed", 0, 1)])
+
+    def test_lookup_supplying_an_id_replaces_the_null_row(self):
+        self.seed_null_id()
+        self.manager.api.get_user_info.return_value = already_blocking_user(
+            "123", "alice"
+        )
+
+        self.retry("alice", None, 0)
+
+        self.assertEqual(self.rows(), [("alice", "123", "blocked", 200, 0)])
 
 
 if __name__ == "__main__":
