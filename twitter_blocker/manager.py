@@ -535,9 +535,7 @@ class BulkBlockManager:
     ) -> None:
         """Retry one failed candidate: look it up again, apply the normal safety checks, then block.
 
-        Rows recorded with the incremented retry_count replace the failed row. A failed row
-        without a user_id is deleted once the lookup supplied one, because the new row is
-        keyed by that user_id and would not replace it.
+        Rows recorded with the incremented retry_count replace the failed row. A failed row without a user_id is replaced by screen_name when the new record has none either, and deleted here once the lookup supplied one, because the new row is keyed by that user_id and would not replace it.
         """
         screen_name = candidate["screen_name"]
         user_id = candidate["user_id"]
@@ -595,14 +593,8 @@ class BulkBlockManager:
             if not skipped:
                 self._execute_block(user_info, resolved_name, stats, retry_count)
 
-            if user_id is None:
-                if user_info.get("id") is not None:
-                    self.database.delete_failed_rows_without_user_id(screen_name)
-                else:
-                    # The recorded row has no user_id either, so keep it and drop only the older ones.
-                    self.database.delete_failed_rows_without_user_id(
-                        screen_name, below_retry_count=retry_count
-                    )
+            if user_id is None and user_info.get("id") is not None:
+                self.database.delete_failed_rows_without_user_id(screen_name)
 
             if skipped:
                 return
