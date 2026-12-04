@@ -1,4 +1,6 @@
 # Builds the Docker image through the reusable workflow in book000/templates.
+# Runs when a pull request is opened or updated (build only), and on every push to main or master (build, push and release).
+# A commit message containing [skip ci] does not start the push run, e.g. for bot commits pushed with a PAT or an App token.
 
 name: Docker
 
@@ -20,20 +22,24 @@ on:
       - opened
       - synchronize
       - reopened
-      - closed
+  push:
+    branches:
+      - main
+      - master
   merge_group:
 
 concurrency:
   # Include event_name so that pull_request and pull_request_target runs
   # do not share a group and cancel each other
-  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  # push runs get one group per commit and are never cancelled, so every merge is released
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name != 'push' }}
 
 jobs:
   post-approval-request:
     name: Post approval request
     runs-on: ubuntu-latest
-    if: github.event_name == 'pull_request_target' && github.event.pull_request.head.repo.full_name != github.repository && github.event.action != 'closed'
+    if: github.event_name == 'pull_request_target' && github.event.pull_request.head.repo.full_name != github.repository
     continue-on-error: true
     permissions:
       issues: write
@@ -66,7 +72,7 @@ jobs:
     needs: post-approval-request
     # always(): post-approval-request is skipped for non-fork PRs, which would otherwise skip this job
     if: always()
-    environment: ${{ github.event_name == 'pull_request_target' && github.event.pull_request.head.repo.full_name != github.repository && github.event.action != 'closed' && 'fork-pr-build' || '' }}
+    environment: ${{ github.event_name == 'pull_request_target' && github.event.pull_request.head.repo.full_name != github.repository && 'fork-pr-build' || '' }}
     permissions: {}
     steps:
       - name: Approval granted
@@ -75,13 +81,20 @@ jobs:
   docker-ci:
     name: Docker CI
     needs: approval-gate
-    if: always() && needs.approval-gate.result == 'success' && (github.event.action != 'closed' || github.event.pull_request.merged == true)
+    if: always() && needs.approval-gate.result == 'success'
+    permissions:
+      contents: write
+      packages: write
+      deployments: write
+      actions: read
     uses: book000/templates/.github/workflows/reusable-docker.yml@master
     with:
       targets: >-
         [
           { imageName: "book000/twitter-bulk-blocker", context: ".", file: "Dockerfile", packageName: "twitter-bulk-blocker" }
         ]
+      # Build, push and release only on push; pull request runs only build
+      is-merged: ${{ github.event_name == 'push' }}
       allow-unsafe-pr-checkout: ${{ github.event_name == 'pull_request_target' && github.event.pull_request.head.repo.full_name != github.repository }}
     secrets:
       DOCKER_USERNAME: ${{ github.actor }}
