@@ -19,5 +19,5 @@ All deliverables (code comments, docstrings, docs, commit messages, PR text) are
 
 - Japanese runtime strings and emoji in CLI output.
 - Scripts under `.claude/` (operations helpers) for application conventions.
-- The absence of tests: there is no test suite and CI does not run one.
+- Missing tests for code outside the change: the suite under `tests/` is small, and the Test workflow runs it on pull requests.
 - The default users-file name `video_misuse_detecteds.json`.

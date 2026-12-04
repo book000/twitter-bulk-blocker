@@ -14,11 +14,8 @@ def show_stats(manager: BulkBlockManager) -> None:
 
     detailed_stats = manager.database.get_detailed_stats()
     
-    # Permanent failures count as processed. Effectively only "suspended": get_detailed_stats has no not_found/deactivated keys (they are folded into "unavailable", not counted here).
     permanent_failures = (
-        detailed_stats.get("suspended", 0) + 
-        detailed_stats.get("not_found", 0) + 
-        detailed_stats.get("deactivated", 0)
+        detailed_stats["suspended"] + detailed_stats["not_found"] + detailed_stats["deactivated"]
     )
     
     processed_count = blocked_count + permanent_failures
@@ -62,10 +59,10 @@ def show_stats(manager: BulkBlockManager) -> None:
     if detailed_stats["suspended"] > 0:
         print(f"suspended: {detailed_stats['suspended']}人")
 
-    if detailed_stats.get("not_found", 0) > 0:
+    if detailed_stats["not_found"] > 0:
         print(f"not_found (削除済み): {detailed_stats['not_found']}人")
         
-    if detailed_stats.get("deactivated", 0) > 0:
+    if detailed_stats["deactivated"] > 0:
         print(f"deactivated (無効化済み): {detailed_stats['deactivated']}人")
 
     if detailed_stats["unavailable"] > 0:

@@ -30,12 +30,12 @@ def non_json_403():
 
 
 class NonJson403Test(unittest.TestCase):
-    def test_below_threshold_records_analytics(self):
+    def test_below_threshold_records_error_context_but_not_hourly_stats(self):
         api = make_api(threshold_reached=False)
         message, error_type = api._get_detailed_error_message(non_json_403(), "user")
         self.assertEqual(error_type, "generic_403")
         api.error_analytics.record_error_with_context.assert_called_once()
-        api.error_analytics.update_hourly_stats.assert_called_once()
+        api.error_analytics.update_hourly_stats.assert_not_called()
 
     def test_threshold_reached_sleeps_then_records_analytics(self):
         api = make_api(threshold_reached=True)

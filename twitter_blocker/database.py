@@ -332,8 +332,9 @@ class DatabaseManager:
         """Return failure counters from block_history.
 
         Keys: failed, failed_max_retries (retry limit reached), failed_retryable,
-        follow_relationship (any status), suspended, unavailable (also counts
-        not_found and deactivated). All 0 if the tables are not populated yet.
+        follow_relationship (any status), and one count per user_status:
+        suspended, not_found, deactivated, unavailable. All 0 if the tables are
+        not populated yet.
         """
         stats = {
             "failed": 0,
@@ -341,6 +342,8 @@ class DatabaseManager:
             "failed_retryable": 0,
             "follow_relationship": 0,
             "suspended": 0,
+            "not_found": 0,
+            "deactivated": 0,
             "unavailable": 0,
         }
 
@@ -375,15 +378,12 @@ class DatabaseManager:
                 )
                 stats["follow_relationship"] = cursor.fetchone()[0]
 
-                cursor.execute(
-                    "SELECT COUNT(*) FROM block_history WHERE user_status = 'suspended'"
-                )
-                stats["suspended"] = cursor.fetchone()[0]
-
-                cursor.execute(
-                    "SELECT COUNT(*) FROM block_history WHERE user_status IN ('unavailable', 'not_found', 'deactivated')"
-                )
-                stats["unavailable"] = cursor.fetchone()[0]
+                for user_status in ("suspended", "not_found", "deactivated", "unavailable"):
+                    cursor.execute(
+                        "SELECT COUNT(*) FROM block_history WHERE user_status = ?",
+                        (user_status,),
+                    )
+                    stats[user_status] = cursor.fetchone()[0]
 
             except sqlite3.OperationalError:
                 pass

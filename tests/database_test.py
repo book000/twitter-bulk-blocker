@@ -24,6 +24,22 @@ class DatabaseTestCase(unittest.TestCase):
         self.db = DatabaseManager(self.db_file)
 
 
+class DetailedStatsTest(DatabaseTestCase):
+    def test_each_unavailable_state_is_counted_under_its_own_key(self):
+        for user_id, status in enumerate(
+            ("suspended", "not_found", "deactivated", "unavailable"), start=1
+        ):
+            self.db.record_block_result(
+                f"user{user_id}", str(user_id), None, False, 0, f"User {status}", status
+            )
+
+        stats = self.db.get_detailed_stats()
+
+        for key in ("suspended", "not_found", "deactivated", "unavailable"):
+            with self.subTest(key=key):
+                self.assertEqual(stats[key], 1)
+
+
 class RecordBlockResultTest(DatabaseTestCase):
     def test_missing_screen_name_falls_back_to_user_id(self):
         self.db.record_block_result(None, "123", None, False, 404, "lookup failed")

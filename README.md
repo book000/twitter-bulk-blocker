@@ -22,6 +22,15 @@ A Python CLI that blocks a large list of Twitter/X users. It authenticates with 
 pip install -r requirements.txt
 ```
 
+For development and tests, install the test dependencies and run pytest:
+
+```bash
+pip install -r requirements-dev.txt
+python -m pytest
+```
+
+The stdlib runner also works: `python -m unittest discover -s tests -p '*_test.py'`. The Test workflow (`.github/workflows/test.yml`) runs pytest with coverage on every pull request and on pushes to master.
+
 ## Quick start
 
 Outside Docker, first point the cache at a writable directory (every run that gets past argument parsing and the file checks, so not `--help` or `--version`, creates it on start; the default is `/data/cache`): `export CACHE_DIR=./cache`.
@@ -91,7 +100,7 @@ The default path is `video_misuse_detecteds.json` in the current directory.
 
 | Option | Description |
 |---|---|
-| `--max-users N` | Process at most N users (also limits `--retry`). Ignored in test mode, which always uses 5. |
+| `--max-users N` | Process at most N users (also limits `--retry`). N must be an integer >= 1; `0` and negative values are rejected with exit status 2. Ignored in test mode, which always uses 5. |
 | `--delay SECONDS` | Delay between requests (default `1.0`). For `user_id` files it is applied between batches of 50, for `screen_name` files after each block. |
 
 ### Debugging
@@ -235,9 +244,13 @@ twitter_blocker/
 ├── user_status_monitor.py # Account-status tracking tables
 └── version.py             # Version resolution
 .claude/                   # Claude Code commands and docs for operating the production deployment
+.github/workflows/test.yml # Test workflow: pytest with coverage on pull requests and master pushes
+tests/                     # Unit tests (*_test.py)
 Dockerfile
 examples.md
+pytest.ini                 # pytest settings (testpaths, pythonpath, *_test.py)
 requirements.txt
+requirements-dev.txt       # Test dependencies (pytest, pytest-cov)
 ```
 
 ## Known limitations

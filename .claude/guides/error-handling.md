@@ -36,14 +36,15 @@ Keyword rules on the lowercased response body, checked in this order:
 Priority: 1 = fixable immediately, 2 = needs adjustment, 3 = serious.
 Matching is by substring, so the first matching rule wins even when a later rule would fit better.
 
-## Retry delay (`RetryManager.get_retry_delay`)
+## Retry decision and delay
 
-- 403 with a classification: `AdaptiveBackoffStrategy.calculate_backoff_delay()`.
-  `delay = base_delay * type_multiplier * min(2**retry_count, 8) * success_rate_multiplier`, clamped to 10-600 s (5 s minimum for `header_issue`; 1800 s maximum for `ip_blocked` and `account_restricted`).
-  Type multipliers: `rate_limit` 2.0, `auth_required` 1.5, `permission_denied` 1.0, `account_restricted` 3.0, `header_issue` 0.5, `unknown_403` 2.5, `anti_bot` 3.0, `ip_blocked` 4.0.
-  The success-rate multiplier uses the last 5 minutes of attempts for that type: 2.0 below 30%, 1.5 below 50%, 0.8 above 80%, otherwise 1.0 (0.5 success rate assumed with no data).
-- 403 "unknown error" without a classification: `base_delay * 3 * 2**retry_count`.
-- Everything else: `base_delay * 2**retry_count` (`base_delay` defaults to 30 s).
+`RetryManager.should_retry()` decides whether a failed user is retried at all (see the rules above); it does not compute a delay.
+
+The delay is applied by `DatabaseManager.get_retry_candidates()` through `DatabaseManager._get_retry_delay(retry_count, base_delay=30)`, which returns `base_delay * 2**retry_count` seconds (30 s, 60 s, 120 s, ...).
+A row with a non-NULL `last_retry_at` is a candidate only once that much time has passed since the last retry.
+
+`AdaptiveBackoffStrategy` (in `retry.py`) is not part of this path: nothing calls its `calculate_backoff_delay()` or `record_attempt()`.
+It is reached only through `RetryManager.get_error_statistics()` (used by the 403 report in `TwitterAPI`), whose attempt history is therefore always empty.
 
 ## Failed-user retries (`--retry`)
 

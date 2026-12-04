@@ -9,6 +9,17 @@ from . import BulkBlockManager, __version__
 from .stats import show_stats
 
 
+def positive_int(value: str) -> int:
+    """argparse type: an integer >= 1."""
+    try:
+        number = int(value)
+    except ValueError:
+        number = 0
+    if number < 1:
+        raise argparse.ArgumentTypeError(f"--max-users must be an integer >= 1, got {value}")
+    return number
+
+
 def main():
     parser = argparse.ArgumentParser(
         prog="python3 -m twitter_blocker", description="Twitter一括ブロックツール"
@@ -43,7 +54,7 @@ def main():
     parser.add_argument("--debug-errors", action="store_true", help="失敗したエラーメッセージのサンプルを表示（デバッグ用）")
     parser.add_argument("--debug", action="store_true", help="デバッグモードで実行（詳細なAPI応答を表示）")
     parser.add_argument("--test-user", type=str, help="特定のユーザーのみテスト（デバッグ用）")
-    parser.add_argument("--max-users", type=int, help="処理するユーザーの最大数")
+    parser.add_argument("--max-users", type=positive_int, help="処理するユーザーの最大数")
     parser.add_argument(
         "--delay", type=float, default=1.0, help="リクエスト間隔（秒、デフォルト: 1.0）"
     )
