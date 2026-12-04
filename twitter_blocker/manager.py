@@ -9,6 +9,21 @@ from .database import DatabaseManager
 from .retry import RetryManager
 
 
+def _handled(stats: Dict[str, int]) -> int:
+    """Users with a final outcome in this run (progress)."""
+    return stats["blocked"] + stats["skipped"] + stats["errors"]
+
+
+def _attempts(stats: Dict[str, int]) -> int:
+    """Users whose lookup or block was attempted and finished; skips are excluded."""
+    return stats["blocked"] + stats["errors"]
+
+
+def _require_non_negative(name: str, value: Optional[int]) -> None:
+    if value is not None and value < 0:
+        raise ValueError(f"{name} must be >= 0, got {value}")
+
+
 class BulkBlockManager:
     """Coordinates bulk blocking of the target users."""
 
@@ -112,7 +127,11 @@ class BulkBlockManager:
             max_users: Cap on users handled in this run (None = no cap).
             delay: Wait in seconds: between batches for user_id format, after each executed block for screen_name format.
             batch_size: Number of users per lookup batch.
+
+        Raises:
+            ValueError: If max_users is negative.
         """
+        _require_non_negative("max_users", max_users)
         print("=== 一括ブロック処理開始 ===")
 
         remaining_users = self.get_remaining_users()
@@ -121,7 +140,7 @@ class BulkBlockManager:
         user_format = self.get_user_format()
         print(f"ユーザーファイル形式: {user_format}")
 
-        if max_users:
+        if max_users is not None:
             remaining_users = remaining_users[:max_users]
             print(f"処理制限: 最大{max_users}人まで処理")
 
@@ -138,7 +157,7 @@ class BulkBlockManager:
         # Wall-clock start, used for throughput metrics
         processing_start_time = time.time()
         
-        stats = {"processed": 0, "blocked": 0, "skipped": 0, "errors": 0}
+        stats = {"blocked": 0, "skipped": 0, "errors": 0}
 
         print(f"\n処理開始: {len(remaining_users)}人を処理します")
         print(f"バッチサイズ: {batch_size}")
@@ -150,13 +169,17 @@ class BulkBlockManager:
         else:
             self._process_screen_names_batch(remaining_users, user_format, stats, delay, batch_size, session_id)
 
+        self.database.update_session(
+            session_id, _handled(stats), stats["blocked"], stats["skipped"], stats["errors"]
+        )
+
         processing_end_time = time.time()
         total_processing_time = processing_end_time - processing_start_time
-        
+
         if self.performance_monitor and total_processing_time > 0:
-            # requests = processed + errors; success_rate = blocked / requests
-            total_requests = stats["processed"] + stats["errors"]
-            requests_per_second = total_requests / total_processing_time if total_processing_time > 0 else 0
+            # PerformanceMonitor counts requests as total_processed + total_errors, so total_processed is blocked here
+            total_requests = _attempts(stats)
+            requests_per_second = total_requests / total_processing_time
             success_rate = stats["blocked"] / max(total_requests, 1)
             
             performance_metrics = {
@@ -164,7 +187,7 @@ class BulkBlockManager:
                 'requests_per_second': requests_per_second,
                 'success_rate': success_rate,
                 'batch_size': batch_size,
-                'total_processed': stats["processed"],
+                'total_processed': stats["blocked"],
                 'total_blocked': stats["blocked"],
                 'total_errors': stats["errors"],
                 'context': {
@@ -179,7 +202,7 @@ class BulkBlockManager:
             window_data = {
                 'window_start': processing_start_time,
                 'window_end': processing_end_time,
-                'total_processed': stats["processed"],
+                'total_processed': stats["blocked"],
                 'total_blocked': stats["blocked"],
                 'total_errors': stats["errors"],
                 'avg_processing_time': total_processing_time / max(total_requests, 1),
@@ -200,22 +223,27 @@ class BulkBlockManager:
         self._print_completion_stats(remaining_users, stats)
 
     def process_retries(self, max_retries: Optional[int] = None) -> None:
-        """Retry failed users, up to max_retries candidates (None = all)."""
+        """Retry failed users, up to max_retries candidates (None = all).
+
+        Raises:
+            ValueError: If max_retries is negative.
+        """
+        _require_non_negative("max_retries", max_retries)
         print("=== リトライ処理開始 ===")
 
         retry_candidates = self.get_retry_candidates()
+
+        if max_retries is not None:
+            retry_candidates = retry_candidates[:max_retries]
 
         if not retry_candidates:
             print("リトライ対象のユーザーがいません")
             return
 
-        if max_retries:
-            retry_candidates = retry_candidates[:max_retries]
-
         print(f"リトライ対象: {len(retry_candidates)}人")
         print("-" * 50)
 
-        stats = {"processed": 0, "blocked": 0, "skipped": 0, "errors": 0}
+        stats = {"blocked": 0, "skipped": 0, "errors": 0}
 
         for i, candidate in enumerate(retry_candidates, 1):
             self._process_retry_user(candidate, i, len(retry_candidates), stats)
@@ -297,11 +325,10 @@ class BulkBlockManager:
                         continue
                     
                     self._execute_block(user_info, screen_name, stats)
-                    stats["processed"] += 1
-                
+
                 self.database.update_session(
                     session_id,
-                    stats["processed"],
+                    _handled(stats),
                     stats["blocked"],
                     stats["skipped"],
                     stats["errors"],
@@ -406,7 +433,7 @@ class BulkBlockManager:
                 
                 self.database.update_session(
                     session_id,
-                    processed_count,
+                    _handled(stats),
                     stats["blocked"],
                     stats["skipped"],
                     stats["errors"],
@@ -431,100 +458,6 @@ class BulkBlockManager:
                     self.database.record_block_result(
                         screen_name, None, None, False, 0, f"バッチ処理エラー: {error_msg}"
                     )
-
-    def _process_single_user(
-        self,
-        user_identifier: str,
-        user_format: str,
-        current_index: int,
-        total_count: int,
-        stats: Dict[str, int],
-        delay: float,
-    ) -> None:
-        """Process one user: skip checks, lookup, block, then sleep `delay` seconds."""
-        if user_format == "user_id":
-            print(
-                f"[{current_index}/{total_count}] ユーザーID {user_identifier} を処理中..."
-            )
-        else:
-            print(f"[{current_index}/{total_count}] @{user_identifier} を処理中...")
-
-        lookup_key = str(user_identifier)
-
-        try:
-            if self.is_already_blocked(lookup_key, user_format):
-                print("  ℹ スキップ: 既にブロック済み")
-                stats["skipped"] += 1
-                return
-
-            # Skip known permanent failures before any API call
-            if self.database.is_permanent_failure(lookup_key, user_format):
-                failure_info = self.database.get_permanent_failure_info(lookup_key, user_format)
-                user_status = failure_info.get("user_status", "unknown") if failure_info else "unknown"
-                error_message = failure_info.get("error_message", "") if failure_info else ""
-                
-                if user_format == "user_id":
-                    print(f"  ⚠ スキップ: 既知の永続的失敗 ({user_status}) - ユーザーID: {lookup_key}")
-                else:
-                    print(f"  ⚠ スキップ: 既知の永続的失敗 ({user_status}) - ユーザー: @{lookup_key}")
-                    
-                if error_message and not error_message.endswith("(permanent)"):
-                    print(f"    理由: {error_message}")
-                
-                stats["skipped"] += 1
-                return
-
-            if user_format == "user_id":
-                user_info = self.api.get_user_info_by_id(user_identifier)
-            else:
-                user_info = self.api.get_user_info(user_identifier)
-
-            if not user_info:
-                print("  ✗ エラー: ユーザー情報取得失敗（詳細は上記ログを参照）")
-                stats["errors"] += 1
-                self.database.record_block_result(
-                    lookup_key if user_format == "screen_name" else None,
-                    lookup_key if user_format == "user_id" else None,
-                    None,
-                    False,
-                    404,
-                    "ユーザー情報取得失敗",
-                )
-                return
-
-            screen_name = user_info.get("screen_name") or str(user_identifier)
-
-            if self._check_user_unavailable(user_info, screen_name, stats):
-                return
-
-            if self._check_follow_relationship(user_info, screen_name, stats):
-                return
-
-            if self._check_already_blocking(user_info, screen_name, stats):
-                return
-
-            self._execute_block(user_info, screen_name, stats)
-
-            stats["processed"] += 1
-
-            time.sleep(delay)
-
-        except Exception as e:
-            import traceback
-            error_msg = f"{type(e).__name__}: {str(e)}" if str(e) else type(e).__name__
-            print(f"  ✗ 処理エラー: {error_msg}")
-            print(f"  デバッグ情報: ユーザー={user_identifier}, フォーマット={user_format}")
-            if hasattr(self.api, 'debug_mode') and self.api.debug_mode:
-                print(f"  スタックトレース:\n{traceback.format_exc()}")
-            stats["errors"] += 1
-            self.database.record_block_result(
-                lookup_key if user_format == "screen_name" else None,
-                lookup_key if user_format == "user_id" else None,
-                None,
-                False,
-                0,
-                error_msg,
-            )
 
     def _process_retry_user(
         self,
@@ -599,7 +532,6 @@ class BulkBlockManager:
             if skipped:
                 return
 
-            stats["processed"] += 1
             time.sleep(2.0)
 
         except Exception as e:

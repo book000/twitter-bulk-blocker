@@ -57,7 +57,7 @@ To fix: copy the current `features` query parameter from a real `UserByScreenNam
 ## "User not found" / suspended users
 
 - A lookup that reports the user as missing, suspended or deactivated is recorded in `block_history` as `status='failed'` with `user_status` set (`not_found`, `suspended`, `deactivated`).
-- `--stats` shows the counts (`suspended`, and `unavailable` which also covers `not_found` / `deactivated`).
+- `--stats` shows the counts (`suspended`, `not_found`, `deactivated` and `unavailable` are counted separately).
 - `RetryManager.should_retry` treats these as permanent, the stored error message gets a `(permanent)` suffix, and later runs skip them without an API call.
 
 ## SQLite

@@ -1,8 +1,8 @@
 # Testing and Verification Guide
 
-The repository has no committed test suite and no `tests/` directory.
-CI (`.github/workflows/docker.yml`) only builds the Docker image.
-`pytest`, `flake8`, `mypy` and `black` are installed in the Copilot dev environment (`.github/workflows/copilot-setup-steps.yml`) but are not enforced anywhere.
+Unit tests live under `tests/` (files named `*_test.py`); run them with `pip install -r requirements-dev.txt` then `python -m pytest`.
+The Test workflow (`.github/workflows/test.yml`) runs pytest with coverage on pull requests and pushes to master; `.github/workflows/docker.yml` only builds the Docker image.
+`flake8`, `mypy` and `black` are installed in the Copilot dev environment (`.github/workflows/copilot-setup-steps.yml`) but are not enforced anywhere.
 Do not claim "tests pass" for this repo; report what you actually ran.
 
 ## Local quality gate

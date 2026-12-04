@@ -14,6 +14,8 @@ from .config import CookieManager
 from .retry import RetryManager
 from .error_analytics import HTTPErrorAnalytics
 
+REQUEST_TIMEOUT = (10, 30)  # (connect, read) seconds
+
 
 class HeaderEnhancer:
     """Generates optional extra request headers and tracks whether they improve success rates."""
@@ -186,9 +188,6 @@ class TwitterAPI:
     USERS_BY_REST_IDS_ENDPOINT = (
         "https://x.com/i/api/graphql/OXBEDLUtUvKvNEP1RKRbuQ/UsersByRestIds"
     )
-    CREATE_TWEET_ENDPOINT = (
-        "https://x.com/i/api/graphql/a1p9RWpkYKBjWv_I3WzS-A/CreateTweet"
-    )
 
     BLOCKS_CREATE_ENDPOINT = "https://x.com/i/api/1.1/blocks/create.json"
 
@@ -222,7 +221,6 @@ class TwitterAPI:
         self.relationships_cache_dir.mkdir(parents=True, exist_ok=True)
         
         self.cache_ttl = 2592000  # 30 days, in seconds
-        self._login_user_id = None
         self._auth_retry_count = 0  # retries used by the current 401/account-lock recovery
         self._max_auth_retries = 10  # max retries for 401/account-lock recovery
         
@@ -255,6 +253,41 @@ class TwitterAPI:
         # Assigned externally after construction
         self.error_analytics = None
 
+    def _http_get(self, url: str, **kwargs) -> requests.Response:
+        """GET with REQUEST_TIMEOUT; the outcome is recorded in the hourly stats. Exceptions propagate."""
+        return self._send(lambda: requests.get(url, timeout=REQUEST_TIMEOUT, **kwargs))
+
+    def _http_post(self, url: str, **kwargs) -> requests.Response:
+        """POST with REQUEST_TIMEOUT; the outcome is recorded in the hourly stats. Exceptions propagate."""
+        return self._send(lambda: requests.post(url, timeout=REQUEST_TIMEOUT, **kwargs))
+
+    def _send(self, request) -> requests.Response:
+        try:
+            response = request()
+        except Exception as e:
+            self._record_request_outcome(exc=e)
+            raise
+        self._record_request_outcome(response=response)
+        return response
+
+    def _record_request_outcome(self, response=None, exc=None) -> None:
+        """Count one request in the hourly stats; a recording failure never breaks the request."""
+        if self.error_analytics is None:
+            return
+        if exc is not None:
+            error_type = type(exc).__name__
+        elif response.status_code >= 400:
+            error_type = f"http_{response.status_code}"
+        else:
+            error_type = None
+        try:
+            self.error_analytics.update_hourly_stats(
+                runtime_hours=(time.time() - self._session_start_time) / 3600,
+                error_occurred=error_type is not None,
+                error_type=error_type,
+            )
+        except Exception as e:
+            print(f"⚠️ Failed to record request analytics: {type(e).__name__}: {e}")
 
     def get_user_info(self, screen_name: str) -> Optional[Dict[str, Any]]:
         """Look up a user by screen_name via UserByScreenName.
@@ -285,7 +318,7 @@ class TwitterAPI:
                 "features": json.dumps(self._get_graphql_features()),
             }
 
-            response = requests.get(
+            response = self._http_get(
                 self.USER_BY_SCREEN_NAME_ENDPOINT, headers=headers, params=params
             )
 
@@ -296,7 +329,7 @@ class TwitterAPI:
                 wait_minutes = wait_seconds / 60
                 print(f"レートリミット検出 ({screen_name}): {wait_minutes:.1f}分間待機します")
                 time.sleep(wait_seconds)
-                response = requests.get(
+                response = self._http_get(
                     self.USER_BY_SCREEN_NAME_ENDPOINT, headers=headers, params=params
                 )
                 self._log_response_details(response, screen_name, method_name="get_user_info_retry")
@@ -377,7 +410,7 @@ class TwitterAPI:
                 "features": json.dumps(self._get_graphql_features()),
             }
 
-            response = requests.get(
+            response = self._http_get(
                 self.USER_BY_REST_ID_ENDPOINT, headers=headers, params=params
             )
 
@@ -388,7 +421,7 @@ class TwitterAPI:
                 wait_minutes = wait_seconds / 60
                 print(f"レートリミット検出 (ID: {user_id}): {wait_minutes:.1f}分間待機します")
                 time.sleep(wait_seconds)
-                response = requests.get(
+                response = self._http_get(
                     self.USER_BY_REST_ID_ENDPOINT, headers=headers, params=params
                 )
                 self._log_response_details(response, user_id, method_name="get_user_info_by_id_retry")
@@ -547,7 +580,7 @@ class TwitterAPI:
                 "features": json.dumps(self._get_graphql_features()),
             }
 
-            response = requests.get(
+            response = self._http_get(
                 self.USERS_BY_REST_IDS_ENDPOINT, headers=headers, params=params
             )
 
@@ -558,7 +591,7 @@ class TwitterAPI:
                 wait_minutes = wait_seconds / 60
                 print(f"レートリミット検出 (batch): {wait_minutes:.1f}分間待機します")
                 time.sleep(wait_seconds)
-                response = requests.get(
+                response = self._http_get(
                     self.USERS_BY_REST_IDS_ENDPOINT, headers=headers, params=params
                 )
                 self._log_response_details(response, f"batch({len(user_ids)}users)", method_name="get_users_batch_retry")
@@ -702,7 +735,7 @@ class TwitterAPI:
                 "features": json.dumps(self._get_graphql_features()),
             }
 
-            response = requests.get(
+            response = self._http_get(
                 self.USER_BY_SCREEN_NAME_ENDPOINT, headers=headers, params=params
             )
 
@@ -711,7 +744,7 @@ class TwitterAPI:
                 wait_seconds = self._calculate_wait_time(response)
                 print(f"  レートリミット検出 ({screen_name}): {wait_seconds/60:.1f}分間待機")
                 time.sleep(wait_seconds)
-                response = requests.get(
+                response = self._http_get(
                     self.USER_BY_SCREEN_NAME_ENDPOINT, headers=headers, params=params
                 )
 
@@ -765,7 +798,7 @@ class TwitterAPI:
                 "features": json.dumps(self._get_graphql_features()),
             }
 
-            response = requests.get(
+            response = self._http_get(
                 self.USER_BY_SCREEN_NAME_ENDPOINT, headers=headers, params=params
             )
 
@@ -775,7 +808,7 @@ class TwitterAPI:
                 print(f"  レートリミット検出 ({screen_name}): {wait_minutes:.1f}分間待機します")
                 time.sleep(wait_seconds)
                 
-                response = requests.get(
+                response = self._http_get(
                     self.USER_BY_SCREEN_NAME_ENDPOINT, headers=headers, params=params
                 )
 
@@ -817,7 +850,7 @@ class TwitterAPI:
 
             data = {"user_id": user_id}
 
-            response = requests.post(
+            response = self._http_post(
                 self.BLOCKS_CREATE_ENDPOINT, headers=headers, data=data
             )
 
@@ -826,7 +859,7 @@ class TwitterAPI:
                 wait_minutes = wait_seconds / 60
                 print(f"レートリミット検出 (block): {wait_minutes:.1f}分間待機します")
                 time.sleep(wait_seconds)
-                response = requests.post(
+                response = self._http_post(
                     self.BLOCKS_CREATE_ENDPOINT, headers=headers, data=data
                 )
 
@@ -1221,13 +1254,7 @@ class TwitterAPI:
                     'user_context': f"Priority: {priority}, Description: {description}",
                     'container_name': 'unknown'  # TODO: look up the real container name
                 })
-                
-                self.error_analytics.update_hourly_stats(
-                    runtime_hours=runtime_hours,
-                    error_occurred=True,
-                    error_type=error_type
-                )
-            
+
             self._check_early_warning_conditions(error_type)
             
             # Only changes the wording of the message
@@ -1279,9 +1306,6 @@ class TwitterAPI:
         if self._auth_retry_count < self._max_auth_retries:
             self._auth_retry_count += 1
             print(f"\n🔒 アカウントロック検出 ({identifier}): Cookie再読み込み＋リトライ {self._auth_retry_count}/{self._max_auth_retries}")
-            
-            # Force the login user ID (relationship cache key) to be re-derived
-            self._login_user_id = None
             
             # Backoff 5^(n-1) s, capped at 5 minutes, with jitter; longer than the 401 backoff
             base_delay = min(5 ** (self._auth_retry_count - 1), 300)  # cap: 5 minutes
@@ -1421,9 +1445,6 @@ class TwitterAPI:
         self._error_window_start = None
         self._error_count_in_window = 0
         
-        # Force the login user ID (relationship cache key) to be re-derived
-        self._login_user_id = None
-        
         # Wait briefly for the cookie file to be refreshed
         try:
             cookie_path = Path(self.cookie_manager.cookies_file)
@@ -1482,33 +1503,28 @@ class TwitterAPI:
 
 
     def _get_login_user_id(self) -> str:
-        """Return the cached login user ID.
+        """Return the login user ID derived from the current cookies.
 
         Derived from the twid cookie, or from a hash of personalization_id/guest_id, or 'default_user' on failure.
+        Not cached here: CookieManager caches the cookies, and a swapped cookie file must change the ID.
         """
-        if self._login_user_id:
-            return self._login_user_id
-        
         try:
             cookies = self.cookie_manager.load_cookies()
-            
+
             # Preferred: numeric user ID from the twid cookie
             if 'twid' in cookies:
                 # twid looks like u%3D1234567890
                 twid = cookies['twid']
                 if 'u%3D' in twid:
-                    self._login_user_id = twid.split('u%3D')[1].split('%')[0]
-                    return self._login_user_id
-            
+                    return twid.split('u%3D')[1].split('%')[0]
+
             # Fallback: use personalization_id or guest_id
             pid = cookies.get('personalization_id', cookies.get('guest_id', 'unknown'))
             import hashlib
-            self._login_user_id = hashlib.md5(pid.encode()).hexdigest()[:12]
-            
+            return hashlib.md5(pid.encode()).hexdigest()[:12]
+
         except Exception:
-            self._login_user_id = "default_user"
-        
-        return self._login_user_id
+            return "default_user"
 
 
     def _get_profile_from_cache(self, user_id: str) -> Optional[Dict[str, Any]]:
@@ -1947,9 +1963,6 @@ class TwitterAPI:
         if self._auth_retry_count < self._max_auth_retries:
             self._auth_retry_count += 1
             print(f"\n🔑 認証エラー検出 ({identifier}): Cookie再読み込み＋リトライ {self._auth_retry_count}/{self._max_auth_retries}")
-            
-            # Force the login user ID (relationship cache key) to be re-derived
-            self._login_user_id = None
             
             # Exponential backoff 2^(n-1) s, capped at 60 s, with jitter
             base_delay = min(2 ** (self._auth_retry_count - 1), 60)  # cap: 60 s

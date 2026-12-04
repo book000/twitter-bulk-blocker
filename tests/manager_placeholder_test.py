@@ -13,7 +13,7 @@ LOOKUP_FAILED = "ユーザー情報取得失敗"
 
 
 def new_stats():
-    return {"processed": 0, "blocked": 0, "skipped": 0, "errors": 0}
+    return {"blocked": 0, "skipped": 0, "errors": 0}
 
 
 def already_blocking_user(user_id, screen_name):
@@ -65,28 +65,34 @@ class ManagerTestCase(unittest.TestCase):
         )
 
 
-class ProcessSingleUserTest(ManagerTestCase):
+class ProcessBatchTest(ManagerTestCase):
     def process(self, identifier, user_format):
-        self.manager._process_single_user(
-            identifier, user_format, 1, 1, new_stats(), 0
-        )
+        session_id = self.manager.database.start_session(1)
+        if user_format == "user_id":
+            self.manager._process_users_batch(
+                [identifier], user_format, new_stats(), 0, 50, session_id
+            )
+        else:
+            self.manager._process_screen_names_batch(
+                [identifier], user_format, new_stats(), 0, 50, session_id
+            )
 
     def test_user_id_lookup_failure_is_recorded_with_the_placeholder_name(self):
-        self.manager.api.get_user_info_by_id.return_value = None
+        self.manager.api.get_users_info_batch.return_value = {"123": None}
 
         self.process("123", "user_id")
 
         self.assertEqual(self.rows(), [("123", "123", "failed", 404, 0)])
 
     def test_user_id_processing_error_is_recorded_and_not_raised(self):
-        self.manager.api.get_user_info_by_id.side_effect = RuntimeError("boom")
+        self.manager.api.get_users_info_batch.side_effect = RuntimeError("boom")
 
         self.process("123", "user_id")
 
         self.assertEqual(self.rows(), [("123", "123", "failed", 0, 0)])
 
     def test_screen_name_lookup_failure_keeps_the_screen_name_and_no_user_id(self):
-        self.manager.api.get_user_info.return_value = None
+        self.manager.api.get_users_info_by_screen_names.return_value = {"alice": None}
 
         self.process("alice", "screen_name")
 

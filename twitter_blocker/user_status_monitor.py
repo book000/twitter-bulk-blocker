@@ -77,39 +77,6 @@ class UserStatusMonitor:
             conn.commit()
             print(f"👥 ユーザーステータス監視テーブル初期化完了: {self.db.db_file}")
     
-    def record_service_status(self, service_data: Dict[str, Any]) -> None:
-        """Insert a user_status_history row for a service.
-
-        Args:
-            service_data: Must contain service_name, total_users, blocked_users, failed_users,
-                active_failed, suspended_failed, permanent_failures and completion_rate (0-1).
-                Optional: runtime_hours (defaults to 0).
-        """
-        current_time = time.time()
-        
-        with sqlite3.connect(self.db.db_file) as conn:
-            cursor = conn.cursor()
-            
-            cursor.execute("""
-                INSERT INTO user_status_history 
-                (timestamp, session_id, service_name, total_users, blocked_users, 
-                 failed_users, active_failed, suspended_failed, permanent_failures, 
-                 completion_rate, runtime_hours)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """, (
-                current_time,
-                self.session_id,
-                service_data['service_name'],
-                service_data['total_users'],
-                service_data['blocked_users'],
-                service_data['failed_users'],
-                service_data['active_failed'],
-                service_data['suspended_failed'],
-                service_data['permanent_failures'],
-                service_data['completion_rate'],
-                service_data.get('runtime_hours', 0)
-            ))
-    
     def analyze_status_changes(self, service_name: str) -> Dict[str, Any]:
         """Analyze the last 24 hours of history for one service.
 

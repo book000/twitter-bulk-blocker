@@ -43,7 +43,7 @@ python3 -m twitter_blocker --all --auto-retry
 ## Limits and pacing
 
 ```bash
-# At most 100 users
+# At most 100 users (N must be an integer >= 1)
 python3 -m twitter_blocker --all --max-users 100
 
 # 2 seconds between requests

@@ -276,36 +276,6 @@ class RetryManager:
 
         return False, "no_retry_condition_met"
 
-    def get_retry_delay(self, retry_count: int, base_delay: int = 30, status_code: int = None, 
-                       error_message: str = "", error_classification: str = "", 
-                       response_text: str = "", response_headers: Dict[str, str] = None) -> int:
-        """Return the retry delay in seconds.
-
-        Args:
-            retry_count: Number of retries so far (0-based).
-            base_delay: Base delay in seconds.
-            status_code: HTTP status code.
-            error_message: Error message text (used only for the 403 "unknown error" fallback).
-            error_classification: Classification from should_retry; enables adaptive backoff for 403.
-            response_text: Unused.
-            response_headers: Unused.
-        """
-        if status_code == 403 and error_classification:
-            return self.backoff_strategy.calculate_backoff_delay(
-                error_classification, retry_count, base_delay
-            )
-        
-        # 403 "Unknown error" without a classification: 3x the normal exponential delay.
-        if status_code == 403 and "unknown error" in error_message.lower():
-            return base_delay * 3 * (2**retry_count)
-        
-        return base_delay * (2**retry_count)
-    
-    def record_retry_result(self, error_classification: str, success: bool):
-        """Feed a retry outcome into the adaptive backoff history; ignored if no classification."""
-        if error_classification:
-            self.backoff_strategy.record_attempt(error_classification, success)
-    
     def get_error_statistics(self) -> Dict[str, Any]:
         """Summarize attempts recorded in the last 5 minutes (total, success rate, per-type counts)."""
         current_time = time.time()

@@ -24,9 +24,8 @@ Record every outcome with `DatabaseManager.record_block_result()`, passing the s
 
 ## Error handling
 
-- Decide retries with `RetryManager.should_retry()` and take the delay from `get_retry_delay()`; do not hard-code backoff.
+- Decide retries with `RetryManager.should_retry()`; the retry delay comes from `DatabaseManager._get_retry_delay` through `get_retry_candidates()`, so do not hard-code backoff.
 - Unpack the result tuple: `should_retry, classification = retry_manager.should_retry(...)`.
-- Call `record_retry_result()` after each retry so the adaptive backoff sees recent success rates (nothing in the current code calls it yet, so the success-rate multiplier always uses its neutral default).
 - Treat `not_found`, `deactivated` and `suspended` as permanent and record them instead of retrying.
 
 ## Caching
